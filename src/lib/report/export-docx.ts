@@ -445,6 +445,8 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
 
   /** 正文（第二节，带页眉页脚） */
   const children: (Paragraph | Table)[] = [];
+  // 批次 1：三章式重排的章节切片打点——记录每章起始下标，末尾按规范第八节口径重排
+  const chapterMarks: Record<string, number> = {};
   /** 封面（独立分节，不显示页码） */
   const cover: (Paragraph | Table)[] = [];
 
@@ -515,8 +517,9 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
   /* ================================================================= *
    * 一、一眼看这课
    * ================================================================= */
+  chapterMarks.ch1 = children.length;
   setTableChapter(1);
-  children.push(h1('一、一眼看这课'));
+  children.push(h1('一、首页看板'));
   // §1.2-1 章节导语：一句话说明本章回答什么问题
   children.push(hint('本章回答一件事：这节课整体怎么样、情感与认知哪一侧更重、最该先改哪一处。'));
 
@@ -589,6 +592,7 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
   const headline = deriveEssenceHeadline(report);
   const stateLabel = STATE_META[headline.state].label;
 
+  children.push(h2('1.1　一句话结论与速读'));
   children.push(caption('情智双侧速读'));
   children.push(
     table(
@@ -620,7 +624,7 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
 
   /* ---------------- AI 教学评语（完整版保留全量；精简版只留结论与建议各一条已在上方） ---------------- */
   if (isFull && cm) {
-    children.push(h2('AI 教学评语'));
+    children.push(h2('1.2　AI 教学评语'));
     children.push(hint('由 AI 依据本次材料生成，仅作参考，不改变任何评分；任一分数均可人工终裁后重新生成。'));
     if (cm.summary) children.push(p(cm.summary));
     if (cm.highlights?.length) {
@@ -653,8 +657,9 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
   /* ================================================================= *
    * 二、五维拆开看
    * ================================================================= */
+  chapterMarks.ch2 = children.length;
   setTableChapter(2);
-  children.push(h1('二、五维拆开看', { pageBreak: true }));
+  children.push(h1('二、分维度分析', { pageBreak: true }));
   children.push(hint('这一节回答「五个维度各几分、这一维到底表现得怎么样、下一步怎么改」；标「待复核」的维度还需老师人工再确认一遍。'));
 
   // 材料依据
@@ -670,6 +675,7 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
   );
 
   // 五维评分总表（§1.3-(1) 列固定：维度 / 权重 / 得分 / 等级 / 指标覆盖 / 待复核）
+  children.push(h2('2.1　五维评分总表'));
   children.push(caption('五维评分总表'));
   const dimRows: TableCell[][] = [
     [
@@ -757,6 +763,7 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
   });
 
   /* ---------------- 课型专属要点 ---------------- */
+  children.push(h2('2.2　课型要点与观察点覆盖'));
   const lt = report.lesson_type_eval;
   children.push(h3('课型专属要点'));
   if (lt && lt.llm_used) {
@@ -848,8 +855,10 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
   /* ================================================================= *
    * 三、每条分的出处
    * ================================================================= */
-  setTableChapter(3);
-  children.push(h1('三、每条分的出处', { pageBreak: true }));
+  chapterMarks.ch3 = children.length;
+  setTableChapter('B');
+  children.push(h1('附录 B　证据清单', { pageBreak: true }));
+  children.push(h2('B.1　各维度证据清单'));
   children.push(
     hint(
       isFull
@@ -903,9 +912,11 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
   /* ================================================================= *
    * 四、课堂现场与材料
    * ================================================================= */
-  setTableChapter(4);
-  children.push(h1('四、课堂现场与材料', { pageBreak: true }));
+  chapterMarks.ch4 = children.length;
+  setTableChapter(3);
+  children.push(h1('三、课堂过程与材料', { pageBreak: true }));
   children.push(hint('本章说明这节课的现场数据从哪来、覆盖哪些材料，以及座位、互动与关键事件的客观标注。'));
+  children.push(h2('3.1　座位布局与互动关系'));
 
   const seating = input.seating ?? null;
   const interactions = input.interactions ?? [];
@@ -1019,6 +1030,7 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
         bodyCell(e.note || '—'),
       ]);
     });
+    children.push(h2('3.2　关键事件打点'));
     children.push(caption('关键事件打点'));
     children.push(table([1400, 1800, 6800], evRows));
     if (!isFull && events.length > 10) {
@@ -1029,6 +1041,7 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
   /* ---- 表 4-3 课堂现场标注统计 ---- */
   const seatN = seating?.students.length ?? input.seatingStudentCount ?? 0;
   const intN = interactions.length || input.interactionCount || 0;
+  children.push(h2('3.3　课堂现场标注统计'));
   children.push(caption('课堂现场标注统计'));
   children.push(
     table(
@@ -1060,7 +1073,8 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
         srcCount.set(s.source, (srcCount.get(s.source) ?? 0) + (s.evidences?.length ?? 0)),
       ),
     );
-    children.push(caption('材料与数据覆盖'));
+    children.push(h2('3.4　材料与数据覆盖'));
+  children.push(caption('材料与数据覆盖'));
     const covRows: TableCell[][] = [
       [
         headCell('材料类型', undefined, AlignmentType.CENTER),
@@ -1130,8 +1144,10 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
    * 附录 A / 附录 B（完整版）
    * ================================================================= */
   if (isFull) {
-    setTableChapter('A');
-    children.push(h1('附录 A　评分档位说明', { pageBreak: true }));
+    chapterMarks.apA = children.length;
+    setTableChapter('C');
+    children.push(h1('附录 C　分析方法与局限', { pageBreak: true }));
+    children.push(h2('C.1　评分档位说明'));
     const bandHead: TableCell[] = [
       headCell('档位', undefined, AlignmentType.CENTER),
       headCell('0–10 分区间', undefined, AlignmentType.CENTER),
@@ -1177,8 +1193,9 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
       children.push(table([1500, 1800, 1800, 4900], [bandHead, ...bands.map(bandRow)]));
     }
 
-    setTableChapter('B');
-    children.push(h1('附录 B　理论依据与参考文献', { pageBreak: true }));
+    chapterMarks.apB = children.length;
+    children.push(new Paragraph({ pageBreakBefore: true, children: [] }));
+    children.push(h2('C.2　理论依据与参考文献'));
     children.push(p('本评价模型的五个维度并非经验性设定，其构念效度与权重依据可追溯至下列文献。'));
     // 悬挂缩进：编号悬挂在外，续行对齐到文字起始处（§1.7）
     collectBibliography(report.dimension_results.map((d) => d.dimension_code)).forEach((r, i) =>
@@ -1251,6 +1268,25 @@ export async function buildReportDocx(input: ExportDocxInput): Promise<Buffer> {
 
   // 页脚学校·班级（用字段，非死数字；缺省不显示）
   const schoolClass = [input.lessonMeta?.school, input.lessonMeta?.grade_class].filter(Boolean).join(' · ');
+
+  /* ================================================================= *
+   * 批次 1：三章式重排——页面保持五章，导出按《报告体例与证据规范》第八节
+   * 默认执行口径映射成「一、首页看板 / 二、分维度分析 / 三、课堂过程与材料
+   * + 附录 B 证据清单 + 附录 C 分析方法与局限」。编号只在导出层生成。
+   * ================================================================= */
+  {
+    const end = chapterMarks.apA ?? children.length;
+    const reordered = [
+      ...children.slice(0, chapterMarks.ch1),
+      ...children.slice(chapterMarks.ch1, chapterMarks.ch2),
+      ...children.slice(chapterMarks.ch2, chapterMarks.ch3),
+      ...children.slice(chapterMarks.ch4, end),
+      ...children.slice(chapterMarks.ch3, chapterMarks.ch4),
+      ...children.slice(end),
+    ];
+    children.length = 0;
+    children.push(...reordered);
+  }
 
   const doc = new Document({
     creator: '情智相长课堂分析工作台',

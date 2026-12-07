@@ -27,7 +27,7 @@ function collectStylesheets(): string {
 
 function buildPrintCss(): string {
   return `
-  @page { margin: 14mm; }
+  @page { size: A4; margin: 14mm; }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   [data-export-hidden] { display: none !important; }
 `;
@@ -43,6 +43,21 @@ function sanitizeClone(root: HTMLElement): HTMLElement {
       if (el.closest('[data-export-keep]')) return;
       el.setAttribute('data-export-hidden', '1');
     });
+
+  // 批次 1：显式支持 data-print-hide——调用方可在源 DOM 上标记「只在页面出现」的
+  // 局部块（就地确认区、操作提示等），导出件里直接不带。
+  clone.querySelectorAll('[data-print-hide]').forEach((el) => {
+    el.setAttribute('data-export-hidden', '1');
+    el.removeAttribute('data-print-hide');
+  });
+
+  // 批次 1：print:hidden 的元素（章节导航、导出按钮、提示条、片段下载按钮）是页面
+  // 交互件，离线报告里同样不该出现——与打印态保持一致，导出件干净可分发。
+  clone.querySelectorAll('.print\\:hidden').forEach((el) => {
+    if (el.closest('[data-export-keep]')) return;
+    el.setAttribute('data-export-hidden', '1');
+  });
+
   // Radix Collapsible/Accordion 关闭时内容带 hidden + data-state=closed，统一强制展开，
   // 否则导出的报告会缺失折叠区（课型要点、内涵观察点）的明细。
   clone
@@ -54,6 +69,33 @@ function sanitizeClone(root: HTMLElement): HTMLElement {
       el.setAttribute('data-state', 'open');
       (el as HTMLElement).style.display = '';
     });
+
+  // 批次 1：展开响应式隐藏（hidden md:block / hidden sm:block / hidden print:block）。
+  // 离线文件的阅读窗口宽度不可控，窄窗口下这些内容会整块丢失；展开后恒显示。
+  // hidden print:block（打印标题、落款）展开后离线也能读到，打印时仍由 @page 接管。
+  const DISPLAY = new Set([
+    'block', 'flex', 'grid', 'inline', 'inline-block', 'inline-flex',
+    'inline-grid', 'table', 'table-row', 'table-cell', 'contents',
+  ]);
+  const PREFIX_ORDER = ['sm', 'md', 'lg', 'xl', '2xl', 'print'];
+  clone.querySelectorAll('[class]').forEach((el) => {
+    let cls = (el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean);
+    if (!cls.includes('hidden')) return;
+    if (el.closest('[data-export-hidden]')) return;
+    const resp = cls
+      .map((c) => {
+        const i = c.indexOf(':');
+        return i > 0 ? { prefix: c.slice(0, i), value: c.slice(i + 1) } : null;
+      })
+      .filter((x): x is { prefix: string; value: string } => !!x && DISPLAY.has(x.value));
+    resp.sort((a, b) => PREFIX_ORDER.indexOf(a.prefix) - PREFIX_ORDER.indexOf(b.prefix));
+    const base = resp.find((x) => x.prefix !== 'print')?.value ?? resp[0]?.value;
+    const respSet = new Set(resp.map((x) => `${x.prefix}:${x.value}`));
+    cls = cls.filter((c) => c !== 'hidden' && !respSet.has(c));
+    if (base && !cls.includes(base)) cls.push(base);
+    el.setAttribute('class', cls.join(' '));
+  });
+
   return clone;
 }
 

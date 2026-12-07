@@ -117,6 +117,22 @@ const EVIDENCE_GROUP_LABEL: Record<LocateSource, string> = {
   manual_annotation: '人工标注',
 };
 
+/** 批次 1：证据来源色点——组标题 sticky 小节头的视觉锚，与 EvidenceItem 时间码同色系。 */
+const SOURCE_DOT: Record<LocateSource, string> = {
+  av_transcript: 'bg-emerald-500',
+  task_sheet: 'bg-amber-500',
+  observer_note: 'bg-violet-500',
+  lesson_plan: 'bg-orange-500',
+  manual_annotation: 'bg-muted-foreground/50',
+};
+
+/** 批次 1：把 mm:ss 解析成秒，供证据行「下载本段」调用 ffmpeg ±15s 截取。 */
+function parseTimeSec(mmss: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(mmss.trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
 /** 章节抬头：编号 + 标题 + 一句「这一节回答什么」，先教怎么看再给数据。 */
 function SectionHead({
   n,
@@ -211,6 +227,10 @@ export default function ReportView({
   const [avAsset, setAvAsset] = useState<Asset | null>(null);
   const [clipMsg, setClipMsg] = useState<string | null>(null);
   const [clippingSec, setClippingSec] = useState<number | null>(null);
+  // 批次 1：证据行「下载本段」进行中标记（key = 维度|来源|序号），只转当前这一条
+  const [clippingEvKey, setClippingEvKey] = useState<string | null>(null);
+  // 批次 1：章节滚动 spy——IntersectionObserver 维护当前章节，驱动导航激活态与进度条
+  const [activeSec, setActiveSec] = useState<string>(SECTION_NAV[0].id);
 
   const exportFileName = useMemo(() => {
     const title = (lessonTitle || '课堂分析报告').replace(/[\\/:*?"<>|]/g, '_');
@@ -410,6 +430,26 @@ export default function ReportView({
   // 离线样例没有「数据接入」原文，证据不可跳转
   const offlineSample = lessonId === 'sample-lesson';
 
+  // 批次 1：章节导航滚动联动。rootMargin 上下收窄，只把「视口中部」的章节判为当前。
+  useEffect(() => {
+    if (typeof IntersectionObserver !== 'function') return;
+    const heads = SECTION_NAV.map((s) => document.getElementById(s.id)).filter(
+      (el): el is HTMLElement => Boolean(el),
+    );
+    if (heads.length === 0) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+        if (visible[0]?.target?.id) setActiveSec(visible[0].target.id);
+      },
+      { rootMargin: '-20% 0px -70% 0px', threshold: 0 },
+    );
+    heads.forEach((h) => io.observe(h));
+    return () => io.disconnect();
+  }, [result.generated_at]);
+
   // 第一层：报告页自己加载原始材料并写入定位缓存。
   // 时间戳/说话人依赖 getSourceText 的模块缓存，该缓存原先只由「数据接入」写入——
   // 教师直接打开报告页或刷新时缓存为空，所有时间码全部丢失。这里独立补一次，
@@ -474,6 +514,33 @@ export default function ReportView({
     existing: result.evidence_readings,
     enabled: !offlineSample && result.ai_meta?.enabled !== false,
   });
+  // 批次 1：全篇连续证据编号 E01…Enn（规范 §3.1）——按维度顺序、组内按 EVIDENCE_GROUP_ORDER
+  // 的出现顺序编号，与 renderEvidence 的渲染顺序严格一致，保证页面与导出同号。
+  const evidenceSeq = useMemo(() => {
+    const map = new Map<string, number>();
+    let n = 0;
+    for (const d of result.dimension_results) {
+      const groups = d.source_scores.filter((s) => s.evidences.length > 0);
+      if (groups.length === 0) {
+        d.evidences.slice(0, 5).forEach((_, k) => {
+          n += 1;
+          map.set(`${d.dimension_code}|fallback|${k}`, n);
+        });
+        continue;
+      }
+      const ordered = EVIDENCE_GROUP_ORDER.map((src) =>
+        groups.find((s) => s.source === src),
+      ).filter((g): g is (typeof groups)[number] => Boolean(g));
+      for (const s of ordered) {
+        s.evidences.slice(0, 2).forEach((_, k) => {
+          n += 1;
+          map.set(`${d.dimension_code}|${s.source}|${k}`, n);
+        });
+      }
+    }
+    return map;
+  }, [result]);
+
   // quote → reading 索引，供证据渲染时按维度+原文逐条取
   const readingIndex = useMemo(() => {
     const m = new Map<string, string>();
@@ -543,15 +610,30 @@ export default function ReportView({
         <ul className="mt-1.5 space-y-0">
           {d.evidences.slice(0, 5).map((ev, k) => {
             const at = locateIndex(fallbackText, ev);
+            const ts = at >= 0 ? nearestTimestamp(fallbackText, at) : null;
+            const sec = ts ? parseTimeSec(ts) : null;
+            const evKey = `${d.dimension_code}|fallback|${k}`;
             return (
               <EvidenceItem
                 key={k}
                 quote={ev}
                 source="av_transcript"
-                timestamp={at >= 0 ? nearestTimestamp(fallbackText, at) : null}
+                seq={evidenceSeq.get(evKey)}
+                timestamp={ts}
                 speaker={at >= 0 ? speakerAt(fallbackText, at) : null}
                 reading={readingIndex.get(`${d.dimension_code} ${ev}`) ?? null}
                 disabled={offlineSample}
+                onClip={
+                  sec !== null && !offlineSample
+                    ? () => {
+                        if (!avAsset) return;
+                        setClippingEvKey(evKey);
+                        void handleDownloadClip(sec).finally(() => setClippingEvKey(null));
+                      }
+                    : null
+                }
+                clipDisabled={sec === null || !avAsset || Boolean(offlineSample)}
+                clipBusy={clippingEvKey === evKey}
               />
             );
           })}
@@ -567,7 +649,17 @@ export default function ReportView({
           const srcText = getSourceText(s.source as LocateSource) ?? '';
           return (
             <div key={s.source} className={gi === 0 ? 'mt-1' : 'mt-1.5'}>
-              <div className="flex flex-wrap items-baseline gap-x-1.5 text-[11px] font-medium text-foreground/80">
+              {/* 批次 1：组标题 sticky + 来源色点——长证据区滚动时始终知道在读哪一类材料 */}
+              <div
+                className="sticky top-14 z-10 flex flex-wrap items-baseline gap-x-1.5 rounded-md bg-card/95 px-1 py-0.5 text-[11px] font-medium text-foreground/80 backdrop-blur print:static print:bg-transparent"
+                data-export-keep="1"
+              >
+                <span
+                  aria-hidden
+                  className={`inline-block h-2 w-2 shrink-0 self-center rounded-full ${
+                    SOURCE_DOT[s.source as LocateSource]
+                  }`}
+                />
                 <span>{EVIDENCE_GROUP_LABEL[s.source as LocateSource]}</span>
                 {s.source === 'lesson_plan' && (
                   <span className="text-[10px] font-normal text-muted-foreground">
@@ -583,10 +675,30 @@ export default function ReportView({
                       key={`${s.source}-${k}`}
                       quote={ev}
                       source={s.source as LocateSource}
+                      seq={evidenceSeq.get(`${d.dimension_code}|${s.source}|${k}`)}
                       timestamp={s.source === 'av_transcript' && at >= 0 ? nearestTimestamp(srcText, at) : null}
                       speaker={s.source === 'av_transcript' && at >= 0 ? speakerAt(srcText, at) : null}
                       reading={readingIndex.get(`${d.dimension_code} ${ev}`) ?? null}
                       disabled={offlineSample}
+                      onClip={
+                        s.source === 'av_transcript' && at >= 0 && !offlineSample
+                          ? () => {
+                              if (!avAsset) return;
+                              const t = nearestTimestamp(srcText, at);
+                              const sec = t ? parseTimeSec(t) : null;
+                              if (sec === null) return;
+                              const evKey = `${d.dimension_code}|${s.source}|${k}`;
+                              setClippingEvKey(evKey);
+                              void handleDownloadClip(sec).finally(() =>
+                                setClippingEvKey(null),
+                              );
+                            }
+                          : null
+                      }
+                      clipDisabled={
+                        s.source !== 'av_transcript' || !avAsset || Boolean(offlineSample)
+                      }
+                      clipBusy={clippingEvKey === `${d.dimension_code}|${s.source}|${k}`}
                     />
                   );
                 })}
@@ -704,18 +816,47 @@ export default function ReportView({
       {/* P0-2 章节导航：长报告也能跳着读（打印时不出现） */}
       <nav
         aria-label="报告章节导航"
-        className="sticky top-2 z-20 overflow-x-auto rounded-lg border border-border/60 bg-background/90 px-1 py-1 backdrop-blur print:hidden"
+        className="relative sticky top-2 z-20 overflow-x-auto rounded-lg border border-border/60 bg-background/90 px-1 py-1 backdrop-blur print:hidden"
       >
-        <div className="flex items-center gap-0.5 whitespace-nowrap">
-          {SECTION_NAV.map((sec) => (
-            <a
-              key={sec.id}
-              href={`#${sec.id}`}
-              className="rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              {sec.n}. {sec.title}
-            </a>
-          ))}
+        <div className="flex items-center gap-0.5 whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {SECTION_NAV.map((sec) => {
+            const active = activeSec === sec.id;
+            return (
+              <a
+                key={sec.id}
+                href={`#${sec.id}`}
+                aria-current={active ? 'true' : undefined}
+                data-active={active}
+                onClick={(e) => {
+                  // 平滑跳转；SectionHead 自带 scroll-mt-24，章节头不会被 sticky 导航压住
+                  e.preventDefault();
+                  document
+                    .getElementById(sec.id)
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  setActiveSec(sec.id);
+                }}
+                className="rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground data-[active=true]:bg-primary data-[active=true]:text-primary-foreground data-[active=true]:shadow-sm"
+              >
+                {/* 批次 1：序号窄屏隐藏，只留章节名，避免 5 章横向溢出 */}
+                <span className="hidden sm:inline">{sec.n}. </span>
+                {sec.title}
+              </a>
+            );
+          })}
+        </div>
+        {/* 批次 1：章节阅读进度条——按当前章节序号推整体进度，纯样式不监听滚动量 */}
+        <div
+          className="absolute inset-x-0 bottom-0 h-[2px] overflow-hidden rounded-b-lg bg-border/60 print:hidden"
+          data-print-hide="1"
+        >
+          <div
+            className="h-full bg-primary transition-[width] duration-300"
+            style={{
+              width: `${
+                (SECTION_NAV.findIndex((s) => s.id === activeSec) + 1) * (100 / SECTION_NAV.length)
+              }%`,
+            }}
+          />
         </div>
       </nav>
 
@@ -731,10 +872,13 @@ export default function ReportView({
           '如果只改一处，改哪里最划算？',
         ]}
       />
-      {/* 一句话结论卡：三十秒先定调，完整依据见下文四章 */}
+      {/* 一句话结论卡：三十秒先定调，完整依据见下文四章。
+          批次 1：升级为 hero——品牌渐变 + 卡片投影，首屏视觉焦点只留这一个 */}
       {commentary && (
-        <div className="rounded-lg border-l-4 border-primary bg-muted/30 px-3 py-2.5">
-          <p className="text-sm font-medium leading-relaxed text-foreground">{conclusionLine}</p>
+        <div className="shadow-card overflow-hidden rounded-lg border border-primary/15 bg-brand-gradient px-3.5 py-3 sm:px-4 sm:py-3.5">
+          <p className="text-sm font-medium leading-relaxed text-foreground sm:text-base">
+            {conclusionLine}
+          </p>
           {actionLine && (
             <p className="mt-1.5 text-xs leading-relaxed text-foreground/80">
               <span className="font-medium">先改这一处：</span>
@@ -745,6 +889,46 @@ export default function ReportView({
         </div>
       )}
       <EssenceOnePager report={result} />
+
+      {/* 批次 1：首屏五维分数胶囊行——不进详情也能一眼看到五维与高低，
+          点击即跳到第 2 章维度卡（对齐竞品「雷达 + 分值同屏」） */}
+      <div
+        className="mt-3 flex flex-wrap items-center gap-1.5 print:hidden"
+        data-print-hide="1"
+        aria-label="五维分数速览"
+      >
+        {result.dimension_results.map((d) => {
+          const noEvidence =
+            d.evidences.length === 0 && d.source_scores.every((s) => s.evidences.length === 0);
+          return (
+            <a
+              key={d.dimension_code}
+              href="#sec-dims"
+              onClick={(e) => {
+                e.preventDefault();
+                document
+                  .getElementById('sec-dims')
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                setActiveSec('sec-dims');
+              }}
+              className="group inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-1 text-[11px] transition-colors hover:border-primary/40 hover:bg-primary/[0.06]"
+              title={`${dimensions.find((x) => x.code === d.dimension_code)?.name ?? d.dimension_code}：${d.level_label} · 点击查看完整维度分析`}
+            >
+              <span className="text-muted-foreground">
+                {dimensions.find((x) => x.code === d.dimension_code)?.name ?? d.dimension_code}
+              </span>
+              {noEvidence ? (
+                <span className="text-muted-foreground/70">未采集到证据</span>
+              ) : (
+                <span className={`font-mono font-semibold tabular-nums ${scoreTextClass(d.score)}`}>
+                  {d.score === null ? '—' : d.score.toFixed(1)}
+                </span>
+              )}
+              <span className="h-1.5 w-1.5 rounded-full bg-primary/50 group-hover:bg-primary" />
+            </a>
+          );
+        })}
+      </div>
 
       {/* 综合分 + 雷达 */}
       <div className="grid gap-3 md:grid-cols-3">
@@ -786,7 +970,8 @@ export default function ReportView({
         <Card className="shadow-card md:col-span-2">
           <CardContent className="p-4">
             <div className="mb-1 text-[11px] font-medium text-muted-foreground">图 1-1　五维素养雷达</div>
-            <div className="h-56 w-full">
+            {/* 批次 1：雷达固定高度三档——移动端不裁切、打印态不塌缩 */}
+            <div className="h-[180px] sm:h-[240px] md:h-[300px] w-full">
               <ReportRadar data={radarData} />
             </div>
           </CardContent>
@@ -921,6 +1106,9 @@ export default function ReportView({
           <div className="space-y-3">
             {result.dimension_results.map((d, i) => {
               const meta = dimensions.find((x) => x.code === d.dimension_code);
+              // 批次 1：整维度一条证据都没有时，如实说「未采集到证据」，不拿 0 分冒充结论
+              const noEvidence =
+                d.evidences.length === 0 && d.source_scores.every((s) => s.evidences.length === 0);
               return (
                 <div key={d.dimension_code} className="break-inside-avoid">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -940,7 +1128,9 @@ export default function ReportView({
                       )}
                     </div>
                     <span className="text-right text-[11px] font-normal tabular-nums text-muted-foreground">
-                      {d.score === null ? (
+                      {noEvidence ? (
+                        <span className="text-muted-foreground/70">未采集到证据</span>
+                      ) : d.score === null ? (
                         '—'
                       ) : d.ai_score !== undefined && d.ai_score !== null ? (
                         <span>
@@ -1047,11 +1237,64 @@ export default function ReportView({
               '哪一句你并不认同？可以直接改判。',
             ]}
           />
+          {/* 批次 1（规范 §6.3 空态）：材料缺口如实说明 + 引导补传，不让「缺材料」看起来像「这节课不行」 */}
+          {(() => {
+            const avail = result.source_availability ?? {};
+            const gaps: string[] = [];
+            if (avail.lesson_plan === false) {
+              gaps.push('未上传教案：课标对标按通用口径给出，补传后可做「设计 vs 实际」对照');
+            }
+            if (avail.av_transcript === false) {
+              gaps.push('未上传课堂转写：证据将退化为观察记录与任务单');
+            }
+            if (!avAsset && !offlineSample) {
+              gaps.push('未上传音视频素材：片段下载按钮置灰，补传后即可截取');
+            }
+            if (gaps.length === 0) return null;
+            return (
+              <div
+                className="mt-2 rounded-md border border-dashed border-amber-300/80 bg-amber-50/60 px-2.5 py-2 print:hidden"
+                data-print-hide="1"
+              >
+                <div className="mb-1 flex items-center gap-1.5 text-[11px] font-medium text-amber-800">
+                  <Lightbulb className="h-3.5 w-3.5" /> 本次材料有缺口（不影响已有评分）
+                </div>
+                <ul className="space-y-0.5">
+                  {gaps.map((g) => (
+                    <li key={g} className="flex gap-1.5 text-[11px] leading-relaxed text-amber-900/80">
+                      <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-amber-500" />
+                      <span>{g}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })()}
           <div className="mt-2 space-y-3">
             {result.dimension_results.map((d, i) => {
               const meta = dimensions.find((x) => x.code === d.dimension_code);
               const ev = renderEvidence(d);
-              if (!ev) return null;
+              const noEvidence =
+                d.evidences.length === 0 && d.source_scores.every((s) => s.evidences.length === 0);
+              // 批次 1：无证据的维度保留占位并说明原因，不再整块消失——
+              // 读者需要知道「这里本该有证据，只是这次没采到」，而不是以为章节漏了。
+              if (!ev) {
+                return (
+                  <div key={d.dimension_code} className="break-inside-avoid">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-medium text-foreground">
+                        {CN_NUM[i]}. {meta?.name ?? d.dimension_code}
+                      </span>
+                      <span className="tabular-nums text-muted-foreground">未评</span>
+                    </div>
+                    <p className="mt-1 rounded-md border border-dashed border-border bg-muted/30 px-2 py-1.5 text-[11px] text-muted-foreground">
+                      {noEvidence
+                        ? '未采集到证据：本次没有可用于该维度的材料，不计 0 分，建议补充素材后重评。'
+                        : '本次未提交该维度相关材料，此维度不评；已有内容保持原状。'}
+                    </p>
+                  </div>
+                );
+              }
               return (
                 <div key={d.dimension_code} className="break-inside-avoid">
                   <div className="flex flex-wrap items-center gap-2 text-xs">

@@ -208,8 +208,20 @@
 }
 
 @media print {
+  /* 招标 2.5.2：PDF 导出固定 A4 版心，报告落款与表格不越界 */
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
   .app-surface,
   .auth-surface {
     background-image: none !important;
+  }
+
+  /* 打印态下正文压到版心宽度，避免长引文溢出 */
+  html,
+  body {
+    background: #fff !important;
   }
 }

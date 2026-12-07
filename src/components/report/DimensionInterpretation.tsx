@@ -313,10 +313,20 @@ export default function DimensionInterpretationBlock({
   }
 
   if (loading) {
+    // 批次 1（UI⑥）：加载态从「一行 spinner 文案」升级为 shimmer 占位——
+    // 让人看到这里将要长出一段结构化解读，而不是页面卡住了。
     return (
-      <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-dashed border-primary/30 bg-primary/[0.03] px-3 py-2 text-[11px] leading-snug text-muted-foreground">
-        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-        AI 正在阅读材料并生成本维度解读，通常需要 10–40 秒，页面可先继续浏览…
+      <div className="mt-2 rounded-lg border border-dashed border-primary/30 bg-primary/[0.03] px-3 py-2.5">
+        <div className="flex items-center gap-1.5 text-[11px] leading-snug text-muted-foreground">
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+          AI 正在阅读材料并生成本维度解读，通常需要 10–40 秒，页面可先继续浏览…
+        </div>
+        <div className="mt-2 space-y-1.5" aria-hidden>
+          <div className="h-2.5 w-24 animate-pulse rounded bg-primary/15" />
+          <div className="h-2 w-full animate-pulse rounded bg-muted" />
+          <div className="h-2 w-11/12 animate-pulse rounded bg-muted" />
+          <div className="h-2 w-4/5 animate-pulse rounded bg-muted" />
+        </div>
       </div>
     );
   }

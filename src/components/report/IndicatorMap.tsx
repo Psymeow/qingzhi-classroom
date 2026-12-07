@@ -18,6 +18,14 @@ interface MapIndicator {
   score: number | null;
   need_review: boolean;
   source_scores?: Array<{ evidences: string[] }>;
+  /**
+   * 证据不足两分类（批次 1，渲染层）：
+   * - missing_material：该指标所需材料本次一种都没交 → **B · 技术受限**，不计 0 分，待补录
+   * - no_evidence：有材料但没找到对应课堂表现 → **A · 课堂未出现**，计 0 分
+   * 两个字段由评分引擎写入；旧报告缺省时按 source_scores 里的证据条数兜底推断。
+   */
+  missing_material?: boolean;
+  no_evidence?: boolean;
 }
 
 interface MapDimension {
@@ -50,6 +58,30 @@ const LEGEND = [
   { label: '中等', tone: 'border border-amber-500/40 bg-amber-500/15' },
   { label: '可精进及以下', tone: 'border border-rose-500/40 bg-rose-500/15' },
 ];
+
+/**
+ * 证据不足两分类（批次 1，渲染层；gap_type 落库留到批次 2）。
+ * A · 课堂未出现：有材料但没找到对应表现，确实没发生 → 计 0 分。
+ * B · 技术受限：材料一种都没交/没采到 → 不是教学问题，**不计 0 分**，显示「待补录」。
+ * 旧报告两个字段都缺省时按证据条数兜底：无任何证据 → A，否则不标记。
+ */
+function gapKindOf(ind: {
+  score: number | null;
+  missing_material?: boolean;
+  no_evidence?: boolean;
+  evidenceCount: number;
+}): 'A' | 'B' | null {
+  if (ind.missing_material) return 'B';
+  if (ind.no_evidence) return 'A';
+  // 旧报告兜底：未评 + 零证据 → A 类（课堂确实没出现）
+  if (ind.score === null && ind.evidenceCount === 0) return 'A';
+  return null;
+}
+
+const GAP_LABEL: Record<'A' | 'B', string> = {
+  A: 'A · 课堂未出现',
+  B: 'B · 技术受限 · 待补录',
+};
 
 export default function IndicatorMap({ results, meta, names, className = '' }: Props) {
   const rows = results
@@ -98,6 +130,14 @@ export default function IndicatorMap({ results, meta, names, className = '' }: P
             待补
           </span>
           <span className="inline-flex items-center gap-1">
+            <i className="h-2.5 w-2.5 rounded-[3px] border border-dashed border-amber-500/70 bg-amber-500/10" />
+            B · 技术受限（不计 0 分）
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <i className="h-2.5 w-2.5 rounded-[3px] border border-border bg-muted" />
+            A · 课堂未出现
+          </span>
+          <span className="inline-flex items-center gap-1">
             <i className="relative h-2.5 w-2.5 rounded-[3px] border border-border">
               <i className="absolute bottom-[1px] left-1/2 h-[2px] w-2 -translate-x-1/2 rounded-full bg-foreground/60" />
             </i>
@@ -122,17 +162,27 @@ export default function IndicatorMap({ results, meta, names, className = '' }: P
             <div className="flex flex-1 flex-wrap gap-1">
               {row.cells.map((c) => {
                 const kind = evidenceKindOf(c.indicator_code);
+                const evidenceCount = (c.source_scores ?? []).reduce(
+                  (n, s) => n + (s.evidences?.length ?? 0),
+                  0,
+                );
+                const gap = gapKindOf({ ...c, evidenceCount });
+                // B · 技术受限：不计 0 分，改判「待补录」，视觉上与「本次未评」区分
+                const title =
+                  c.score === null
+                    ? gap
+                      ? `${GAP_LABEL[gap]}${gap === 'B' ? '（不计入评分）' : '（本次确实未出现）'}`
+                      : '本次未评（材料不足）'
+                    : `${c.score.toFixed(1)} 分`;
                 return (
                   <span
                     key={c.indicator_code}
-                    title={`${c.indicator_code} ${c.label} · ${
-                      c.score === null ? '本次未评（材料不足）' : `${c.score.toFixed(1)} 分`
-                    } · ${c.evidenceCount} 条证据 · ${EVIDENCE_KIND_LABEL[kind]}${
+                    title={`${c.indicator_code} ${c.label} · ${title} · ${evidenceCount} 条证据 · ${EVIDENCE_KIND_LABEL[kind]}${
                       c.need_review ? ' · 待复核' : ''
-                    }`}
+                    }${gap ? ` · ${GAP_LABEL[gap]}` : ''}`}
                     className={`relative flex h-6 w-6 items-center justify-center rounded-[5px] text-[10px] font-medium tabular-nums ${cellTone(
                       c.score,
-                    )}`}
+                    )}${gap === 'B' ? ' !border-amber-500/70 !bg-amber-500/10' : ''}`}
                   >
                     {c.seq}
                     {kind === 'rule' && (
@@ -140,6 +190,12 @@ export default function IndicatorMap({ results, meta, names, className = '' }: P
                     )}
                     {c.need_review && (
                       <i className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-amber-500 ring-1 ring-background" />
+                    )}
+                    {/* B 类右下角标：一眼看出「这不是教学问题，是采集问题」 */}
+                    {gap === 'B' && (
+                      <i className="absolute -bottom-0.5 -right-0.5 text-[8px] leading-none text-amber-600">
+                        B
+                      </i>
                     )}
                   </span>
                 );
