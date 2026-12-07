@@ -144,7 +144,7 @@ export default function EvidenceItem({
         <div className="pl-1.5 pb-1 print:hidden" data-print-hide="1">
           <button
             type="button"
-            onClick={onClip}
+            onClick={onClip ?? undefined}
             disabled={clipBusy || clipDisabled || !onClip}
             className="inline-flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
             title={
